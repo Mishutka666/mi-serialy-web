@@ -78,10 +78,10 @@ async function loadPrem() {
   premBusy = ''; if (!lost) premAt = now; show(); bar();
 }
 /** Премьеры кино: полтора месяца назад — полгода вперёд, раз в сутки. Не вышло — остаётся прежний список. */
-let cinemaAt = 0, cinemaTry = 0;   // после неудачи — новая попытка не раньше чем через 10 минут
+let cinemaAt = 0, cinemaTry = 0;   // после попытки — следующая не раньше чем через час, и после перезагрузки тоже
 async function loadCinema() {
-  const now = Date.now(); if (now - cinemaAt < 20 * 3600000 || now - cinemaTry < 600000) return;
-  cinemaTry = now;
+  const now = Date.now(); if (now - cinemaAt < 20 * 3600000 || now - cinemaTry < 3600000) return;
+  cinemaTry = now; Db.set('cinemaTry', now).catch(() => {});
   const from = key(now - 45 * C.DAY), to = key(now + 185 * C.DAY);
   try {
     const l = (await Net.filmPremieres(from, to)).filter(s => s.p && s.p.length === 10 && s.p >= from && s.p <= to); if (!l.length) return;
@@ -280,7 +280,7 @@ const acts = {
     if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file]}); done(); } catch (e) { if (e.name !== 'AbortError') toast('Не удалось сохранить: ' + e.message); } return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); done();
   },
-  refresh() { location.hash = '#/today'; premAt = cinemaAt = cinemaTry = 0; refresh(true); }
+  refresh() { location.hash = '#/today'; premAt = 0; refresh(true); }
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset); });
 document.addEventListener('change', async e => {
@@ -317,7 +317,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { re
 
 (async () => {
   history.scrollRestoration = 'manual';
-  try { lib = {...C.emptyLib(), ...(await Db.get('lib') || {})}; names = await Db.get('names') || {}; ratings = await Db.get('ratings') || {}; kind = await Db.get('kind') || 'all'; const c = await Db.get('cinema'); if (c) { cinema = c.items; cinemaAt = c.at; } if (kind === 'films') ui.mine = 'done'; } catch (e) { problem = 'Хранилище браузера недоступно, отметки не сохранятся. Не открывайте в приватном окне.'; }
+  try { lib = {...C.emptyLib(), ...(await Db.get('lib') || {})}; names = await Db.get('names') || {}; ratings = await Db.get('ratings') || {}; kind = await Db.get('kind') || 'all'; cinemaTry = await Db.get('cinemaTry') || 0; const c = await Db.get('cinema'); if (c) { cinema = c.items; cinemaAt = c.at; } if (kind === 'films') ui.mine = 'done'; } catch (e) { problem = 'Хранилище браузера недоступно, отметки не сохранятся. Не открывайте в приватном окне.'; }
   try { const [a, b] = await Promise.all(['katalog.json', 'filmy.json'].map(async f => (await fetch(f)).json())); catalog = [...a, ...b]; rate(); index = new Map(catalog.map(s => [s.i, s])); } catch { problem = 'Каталог не загрузился. Проверьте интернет и откройте снова.'; }
   render(); refresh();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
