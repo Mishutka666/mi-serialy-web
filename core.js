@@ -127,6 +127,13 @@ export function premieres(list) {
   return Object.values(out);
 }
 
+/** Порядок новинок: уже показанное стоит на месте, новое — ниже (внутри порции — по популярности). */
+export function stable(items, order) {
+  const id = p => p.show.i + '-' + p.season;
+  items.filter(p => !order.has(id(p))).sort((a, b) => (b.show.v || 0) - (a.show.v || 0) || a.show.i - b.show.i).forEach(p => order.set(id(p), order.size));
+  return [...items].sort((a, b) => order.get(id(a)) - order.get(id(b)));
+}
+
 // ---- Советы ----
 export const MOOD = {any:'Любое',light:'Лёгкое',tense:'Напряжённое',deep:'Подумать',wonder:'Другие миры'};
 export const LENGTH = {any:'Любая длина',half:'До 35 минут',hour:'До часа'};

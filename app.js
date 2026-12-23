@@ -37,28 +37,53 @@ let refreshing = false;
 async function refresh(force) {
   if (refreshing) return; refreshing = true; problem = '';
   const now = Date.now(), old = entries().filter(e => !['hidden', 'dropped'].includes(e.status) && (force || !e.loaded || now - e.loaded > (e.show.s === 'Ended' ? 7 : .25) * C.DAY));
-  try { let i = 0; for (const e of old) { busy = `Мои сериалы: ${++i} из ${old.length}`; bar(); await load(e.show.i); if (i % 5 === 0) render(); } } catch (e) { netError(e); }
-  busy = ''; refreshing = false; render();
+  let i = 0, lost = 0, row = 0, err;
+  for (const e of old) {
+    busy = `Мои сериалы: ${++i} из ${old.length}`; bar();
+    try { await load(e.show.i); row = 0; } catch (x) { err = x; lost++; if (navigator.onLine === false || ++row === 3) break; }
+    if (i % 5 === 0 && route !== 'new') render();
+  }
+  if (row === 3 || (lost && navigator.onLine === false)) netError(err);
+  else if (lost) problem = `Не обновилось: ${C.plural(lost, 'сериал', 'сериала', 'сериалов')}. Попробую ещё раз при следующем открытии.`;
+  busy = ''; refreshing = false; route === 'new' ? patchNew() : render();
 }
 const key = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let premBusy = '', premAt = 0;
 async function loadPrem() {
   if (premBusy || Date.now() - premAt < 6 * 3600000) return;
-  const cache = (await Db.get('prem').catch(() => null)) || {}, keep = {}, all = new Map(), now = Date.now();
-  const show = () => { prem = [...all.values()].map(p => ({...p, show: C.over(p.show, index.get(p.show.i))})).sort((a, b) => (b.show.v || 0) - (a.show.v || 0) || a.show.i - b.show.i); if (route === 'new') render(); };
+  premBusy = 'Новинки…';
+  const cache = (await Db.get('prem').catch(() => null)) || {}, keep = {}, all = new Map(), order = new Map(), now = Date.now();
+  const show = () => { prem = C.stable([...all.values()].map(p => ({...p, show: C.over(p.show, index.get(p.show.i))})), order); if (route === 'new') patchNew(); };
+  const add = c => { for (const p of c.items) { const k = p.show.i + '-' + p.season, had = all.get(k); all.set(k, had ? {...p, show: C.over(p.show, had.show)} : p); } };
   const days = []; for (let n = -14; n <= 10; n++) days.push(n); days.sort((a, b) => Math.abs(a) - Math.abs(b));
-  let ok = true, i = 0;
-  for (const n of days) {
-    const t = now + n * C.DAY, k = key(t); let c = cache[k]; premBusy = `Новинки: день ${++i} из ${days.length}`;
-    const fresh = c && (c.at > t + 2 * C.DAY || now - c.at < 20 * 3600000);
-    if (!fresh && ok) { bar(); try { c = {at: now, items: await Net.dayPremieres(k)}; } catch (e) { netError(e); ok = false; } }
-    if (c) { keep[k] = c; for (const p of c.items) all.set(p.show.i + '-' + p.season, p); }
-    if (i % 5 === 0) show();
+  // Сначала всё сохранённое разом — по популярности, потом свежее добавляется ниже.
+  const need = [];
+  for (const n of days) { const t = now + n * C.DAY, k = key(t), c = cache[k]; if (c) { keep[k] = c; add(c); } if (!(c && (c.at > t + 2 * C.DAY || now - c.at < 20 * 3600000))) need.push(k); }
+  if (all.size) show();
+  let i = 0, row = 0, lost = 0;
+  for (const k of need) {
+    premBusy = `Новинки: день ${++i} из ${need.length}`; bar();
+    try { const c = {at: now, items: await Net.dayPremieres(k)}; keep[k] = c; add(c); row = 0; }
+    catch (e) { lost++; if (navigator.onLine === false || ++row === 3) { netError(e); break; } }
+    if (i % 3 === 0) show();
   }
   Db.set('prem', keep).catch(() => {}); show();
   const ru = await named([...all.values()].map(p => p.show).filter(s => (s.v || 0) >= 30 || s.l === 'Russian')), by = new Map(ru.map(s => [s.i, s]));
   for (const p of all.values()) if (by.has(p.show.i)) p.show = by.get(p.show.i);
-  premBusy = ''; if (ok) premAt = now; show(); bar();
+  Db.set('prem', keep).catch(() => {});
+  premBusy = ''; if (!lost) premAt = now; show(); bar();
+}
+/** Дополняет открытую вкладку «Новинки», не перерисовывая постеры. */
+function patchNew() {
+  const g = $('#newgrid'), l = newList(); bar();
+  if (!g || !l.length) return render();
+  l.forEach((p, i) => {
+    const el = g.children[i], html = newCard(p), id = p.show.i + '-' + p.season;
+    if (!el) g.insertAdjacentHTML('beforeend', html);
+    else if (el.dataset.k !== id) return;
+    else { const t = el.querySelector('b'), name = C.title(p.show); if (t.textContent !== name) t.textContent = name; }
+  });
+  for (const [k, f] of [['genre', genres], ['lang', langs]]) { const s = $(`[data-ch=${k}]`); if (s && document.activeElement !== s) s.innerHTML = options(f(), ui[k]); }
 }
 
 // ---- Кусочки ----
@@ -76,6 +101,13 @@ function agenda(from, to) {
 const dayBlock = ([t, l]) => `<div class="day"><h3 class="${C.midnight(Date.now()) === t ? 'now' : ''}">${esc(C.day(t))}</h3>${l.map(([e, x]) => `<a href="#/show/${e.show.i}"><b>${esc(C.title(e.show))}</b>${x.n === 1 ? `<span class="tag">${x.s === 1 ? 'премьера' : 'новый сезон'}</span>` : ''}<span class="small muted">С${x.s}·Э${x.n}${e.watched.has(x.i) ? ' ✓' : ''}</span></a>`).join('')}</div>`;
 const getAdvice = () => advice ||= C.advise(catalog, entries(), 60, s => C.moodFits(ui.mood, s) && C.lengthFits(ui.length, s.a) && (!ui.ended || s.s === 'Ended'));
 
+const newBase = () => { const now = Date.now(); return prem.filter(p => (lib.entries[p.show.i] || {}).status !== 'hidden' && (ui.kind === 'soon' ? p.a > now : p.a <= now && (ui.kind === 'fresh') === (p.season === 1))); };
+const newList = () => newBase().filter(p => (!ui.genre || p.show.g.includes(ui.genre)) && (!ui.lang || p.show.l === ui.lang)).slice(0, 200);
+const newCard = p => card(p.show, (p.season > 1 ? `сезон ${p.season}, ` : '') + C.day(p.a)).replace('<a ', `<a data-k="${p.show.i}-${p.season}" `);
+const uniq = (f, m) => [['', 'любой'], ...[...new Set(newBase().flatMap(f))].filter(Boolean).map(x => [x, m[x] || x]).sort((a, b) => a[1].localeCompare(b[1], 'ru'))];
+const genres = () => uniq(p => p.show.g, C.GENRE), langs = () => uniq(p => [p.show.l], C.LANG);
+const toMac = () => lib.dirty ? `<div class="item"><div class="txt"><b>Новые отметки ещё не на Mac</b><div class="small muted">«Сохранить в Файлы» → iCloud Drive → «MI Сериалы»</div></div><button class="btn main" data-act="export">Отправить</button></div>` : '';
+
 // ---- Экраны ----
 const screens = {
   today() {
@@ -86,6 +118,7 @@ const screens = {
       h += `<h2>Что вам уже понравилось?</h2><p class="muted small">Отметьте 10–15 сериалов — по ним сразу появятся советы.</p><button class="btn" data-act="started">Готово</button>` + grid(pool.map(s => `<button class="card pick" data-act="like" data-id="${s.i}" aria-pressed="${!!lib.entries[s.i]}">${poster(s)}<b>${esc(C.title(s))}</b></button>`).join(''));
       return h;
     }
+    h += toMac();
     const last = e => Math.max(0, ...e.episodes.filter(x => C.aired(x, now)).map(x => x.a));
     const ready = entries().filter(e => ['watching', 'done'].includes(e.status)).map(e => [e, C.next(e, now)]).filter(x => x[1]).sort((a, b) => last(b[0]) - last(a[0]));
     if (ready.length) h += '<h2>Можно смотреть</h2>' + ready.map(([e, x]) => `<div class="item"><a href="#/show/${e.show.i}" aria-label="${esc(C.title(e.show))}">${poster(e.show)}</a><div class="txt"><b>${esc(C.title(e.show))}</b><div class="small">С${x.s} · Э${x.n}${x.t ? ' — ' + esc(x.t) : ''}</div><div class="small muted">ждёт ${C.series(C.unseen(e, now))}${x.r ? ` · ${x.r} мин` : ''}</div></div><button class="check" data-act="ep" data-id="${e.show.i}" data-ep="${x.i}" aria-label="Посмотрел серию ${x.n}"><i>✓</i></button></div>`).join('');
@@ -98,17 +131,15 @@ const screens = {
     return `<label class="ck"><input type="checkbox" data-ch="past"${ui.past ? ' checked' : ''}> Прошедшие 2 недели</label>` + (d.length ? d.map(dayBlock).join('') : '<p class="muted">Дат пока нет: добавьте сериалы, которые смотрите, или подождите объявления новых серий.</p>');
   },
   new() {
-    const now = Date.now(), base = prem.filter(p => (lib.entries[p.show.i] || {}).status !== 'hidden' && (ui.kind === 'soon' ? p.a > now : p.a <= now && (ui.kind === 'fresh') === (p.season === 1)));
-    const uniq = (f, m) => [['', 'любой'], ...[...new Set(base.flatMap(f))].filter(Boolean).map(x => [x, m[x] || x]).sort((a, b) => a[1].localeCompare(b[1], 'ru'))];
-    const l = base.filter(p => (!ui.genre || p.show.g.includes(ui.genre)) && (!ui.lang || p.show.l === ui.lang));
+    const l = newList();
     return `<p class="muted small">Вышло за две недели и выйдет в ближайшие десять дней.</p>` + seg('kind', {fresh: 'Новые сериалы', seasons: 'Новые сезоны', soon: 'Скоро'}, ui.kind) +
-      `<div class="row"><label>Жанр <select data-ch="genre">${options(uniq(p => p.show.g, C.GENRE), ui.genre)}</select></label><label>Язык <select data-ch="lang">${options(uniq(p => [p.show.l], C.LANG), ui.lang)}</select></label></div>` +
-      (l.length ? grid(l.slice(0, 90).map(p => card(p.show, (p.season > 1 ? `сезон ${p.season}, ` : '') + C.day(p.a))).join('')) : `<p class="muted">${premBusy ? 'Загружаю новинки…' : problem ? '' : 'Под эти условия ничего не нашлось.'}</p>`);
+      `<div class="row"><label>Жанр <select data-ch="genre">${options(genres(), ui.genre)}</select></label><label>Язык <select data-ch="lang">${options(langs(), ui.lang)}</select></label></div>` +
+      (l.length ? `<div class="grid" id="newgrid">${l.map(newCard).join('')}</div>` : `<p class="muted">${premBusy ? 'Загружаю новинки…' : problem ? '' : 'Под эти условия ничего не нашлось.'}</p>`);
   },
   mine() {
     const now = Date.now(), n = k => entries().filter(e => e.status === k), l = n(ui.mine).sort((a, b) => b.since - a.since);
     const note = e => { if (e.status === 'done' && e.stars) return 'ваша оценка: ' + C.STARS[e.stars - 1]; if (e.status !== 'watching' || !e.episodes.length) return ''; const u = C.unseen(e, now), f = C.upcoming(e, now)[0]; return u ? `осталось ${C.series(u)}` : f ? 'следующая — ' + C.day(f.a) : 'всё просмотрено'; };
-    return seg('mine', Object.fromEntries(Object.entries(C.STATUS).map(([k, v]) => [k, `${v} ${n(k).length}`])), ui.mine) + (l.length ? grid(l.map(e => card(e.show, note(e))).join('')) : '<p class="muted">Здесь пока пусто. Найдите сериал через поиск и отметьте его.</p>');
+    return toMac() + seg('mine', Object.fromEntries(Object.entries(C.STATUS).map(([k, v]) => [k, `${v} ${n(k).length}`])), ui.mine) + (l.length ? grid(l.map(e => card(e.show, note(e))).join('')) : '<p class="muted">Здесь пока пусто. Найдите сериал через поиск и отметьте его.</p>');
   },
   advice() {
     const l = getAdvice();
@@ -118,10 +149,10 @@ const screens = {
   sync() {
     return `<p>Отметки хранятся на этом телефоне. С Mac они сверяются через файл <b>отметки.json</b> в iCloud Drive, папка «MI Сериалы».</p>
       <h2>Перед поездкой</h2><p class="muted small">На Mac в приложении включите «Обмен с телефоном». Здесь нажмите «Загрузить» и выберите файл.</p><button class="btn main" data-act="import">Загрузить отметки</button>
-      <h2>После поездки</h2><p class="muted small">Нажмите «Сохранить», затем «Сохранить в Файлы» → iCloud Drive → «MI Сериалы». Можно заменить файл или сохранить рядом: Mac поймёт оба варианта.</p><button class="btn${lib.dirty ? ' main' : ''}" data-act="export">Сохранить отметки</button>
+      <h2>После поездки</h2><p class="muted small">Нажмите «Отправить на Mac», затем «Сохранить в Файлы» → iCloud Drive → «MI Сериалы». Можно заменить файл или сохранить рядом: Mac поймёт оба варианта.</p><button class="btn${lib.dirty ? ' main' : ''}" data-act="export">Отправить на Mac</button>
       <p class="small ${lib.dirty ? 'warn' : 'muted'}" style="margin-top:12px">${lib.dirty ? 'На телефоне есть отметки, которых ещё нет в файле.' : 'Новых отметок для Mac нет.'}</p>
       <p class="muted small">Ничего не затирается: у каждого сериала и серии побеждает более поздняя правка.</p>
-      <h2>Обновление</h2><button class="btn" data-act="refresh">Проверить новые серии</button><p class="muted small" style="margin-top:16px">Данные: TVmaze (CC BY-SA), Викиданные, Википедия. MI Сериалы Web 0.1</p>`;
+      <h2>Обновление</h2><button class="btn" data-act="refresh">Проверить новые серии</button><p class="muted small" style="margin-top:16px">Данные: TVmaze (CC BY-SA), Викиданные, Википедия. MI Сериалы Web 0.2</p>`;
   },
   show(id) {
     const s = showOf(id), now = Date.now(); if (!s) return `<p class="muted">${problem ? '' : 'Загружаю…'}</p>`;
@@ -207,7 +238,7 @@ const acts = {
   import() { $('#file').click(); },
   async export() {
     const text = JSON.stringify(C.toExchange(lib, Date.now())), n = lib.dirty, file = new File([text], 'отметки.json', {type: 'application/json'});
-    const done = () => { lib.dirty = Math.max(0, lib.dirty - n); lib.savedAt = Date.now(); save(false); render(); };
+    const done = () => { lib.dirty = Math.max(0, lib.dirty - n); lib.savedAt = Date.now(); save(false); render(); toast('Готово. Mac добавит отметки, когда откроете там MI Сериалы.'); };
     if (navigator.canShare && navigator.canShare({files: [file]})) { try { await navigator.share({files: [file]}); done(); } catch (e) { if (e.name !== 'AbortError') toast('Не удалось сохранить: ' + e.message); } return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); done();
   },
@@ -247,5 +278,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { re
   try { catalog = await (await fetch('katalog.json')).json(); index = new Map(catalog.map(s => [s.i, s])); } catch { problem = 'Каталог не загрузился. Проверьте интернет и откройте снова.'; }
   render(); refresh();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) toast('Вышла новая версия', 'Обновить', () => location.reload()); });
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 })();

@@ -1,5 +1,5 @@
 // Страница открывается без интернета. Новая версия сайта — поменять CACHE.
-const CACHE = 'mi-serialy-web-0.1', POSTERS = 'mi-serialy-posters';
+const CACHE = 'mi-serialy-web-0.2', POSTERS = 'mi-serialy-posters';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'net.js', 'db.js', 'katalog.json', 'manifest.webmanifest', 'icon-180.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, {cache: 'reload'})))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('mi-serialy-') && x !== CACHE && x !== POSTERS).map(x => caches.delete(x)))).then(() => self.clients.claim())));

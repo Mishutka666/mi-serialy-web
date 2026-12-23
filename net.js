@@ -3,9 +3,12 @@ import {toShow, toEpisodes, premieres} from './core.js';
 let slot = 0;
 async function maze(path) {
   for (let i = 1; ; i++) {
-    const t = Math.max(Date.now(), slot); slot = t + 420;
+    const t = Math.max(Date.now(), slot); slot = t + 520;
     await new Promise(r => setTimeout(r, t - Date.now()));
-    const r = await fetch('https://api.tvmaze.com' + path, {signal: AbortSignal.timeout(25000)});
+    let r;
+    // Отдельные запросы иногда теряются: повторяем, а не показываем ошибку. Без сети — сразу выходим.
+    try { r = await fetch('https://api.tvmaze.com' + path, {signal: AbortSignal.timeout(15000)}); }
+    catch (e) { if (i < 3 && navigator.onLine !== false) { await new Promise(x => setTimeout(x, i * 1500)); continue; } throw e; }
     if (r.ok) return r.json();
     if (i < 4 && (r.status === 429 || r.status >= 500)) { await new Promise(x => setTimeout(x, i * 3000)); continue; }
     throw new Error('сервер ответил ' + r.status);
