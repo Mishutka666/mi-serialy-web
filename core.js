@@ -3,7 +3,9 @@ export const GENRE = {Action:'боевик',Adventure:'приключения',A
 export const LANG = {English:'английский',Russian:'русский',Korean:'корейский',Japanese:'японский',Spanish:'испанский',French:'французский',German:'немецкий',Turkish:'турецкий',Italian:'итальянский',Danish:'датский',Swedish:'шведский',Norwegian:'норвежский',Chinese:'китайский',Portuguese:'португальский',Polish:'польский',Ukrainian:'украинский',Hindi:'хинди',Dutch:'нидерландский',Hebrew:'иврит',Thai:'тайский',Arabic:'арабский',Finnish:'финский',Icelandic:'исландский',Czech:'чешский'};
 /** Жанры Викиданных → наши: если подпись содержит кусочек. Та же таблица в Core.swift; её читает и Tools/filmy.py. */
 export const KINO = {"Action":["action","martial arts","superhero","swashbuckler","kung fu","vigilante","buddy cop","ninja","samurai"],"Adventure":["adventure","pirate","treasure","survival","road movie"],"Animation":["animat","anime","cartoon"],"Biography":["biograph"],"Comedy":["comedy","parody","satir","slapstick","mockumentary"],"Crime":["crime","gangster","heist","noir","police","prison","vigilante","mafia"],"Documentary":["documentary"],"Drama":["drama","coming-of-age"],"Espionage":["spy"],"Family":["family","children"],"Fantasy":["fantasy","fairy tale","sword and sorcery"],"History":["histor","medieval","sword-and-sandal","period"],"Horror":["horror","slasher","vampire","zombie","monster","ghost","splatter","werewolf","kaiju","giallo"],"Legal":["trial"],"Music":["music","concert","dance film"],"Mystery":["mystery","detective","giallo"],"Romance":["romance","romantic"],"Science-Fiction":["science fiction","dystopian","cyberpunk","apocalyptic","time-travel","alien","robot"],"Sports":["sport","boxing","football","basketball","baseball"],"Supernatural":["supernatural","ghost","vampire"],"Thriller":["thriller","suspense","neo-noir"],"War":["war film","partisan"],"Western":["western"]};
-export const STATUS = {watching:'Смотрю',wish:'Хочу',done:'Посмотрел',dropped:'Бросил',hidden:'Не интересно'};
+export const STATUS = {watching:'Смотрю',wish:'Хочу',maybe:'Возможно',done:'Посмотрел',again:'Пересмотреть',dropped:'Бросил',hidden:'Не интересно'};
+/** «Возможно» — отложено, как «Хочу», но слабее; «Пересмотреть» — уже видел, как «Посмотрел». */
+export const later = st => st === 'wish' || st === 'maybe', seenIt = st => st === 'done' || st === 'again';
 export const STARS = ['не то','слабо','нормально','хорошо','в точку'];
 export const DAY = 86400000;
 export const title = s => s.r || s.n;
@@ -26,11 +28,11 @@ export const isFilm = s => s.i < 0;
 /** Всё / сериалы / фильмы: один переключатель на все вкладки. */
 export const KIND = {all: 'Всё', shows: 'Сериалы', films: 'Фильмы'};
 export const kindFits = (k, s) => k === 'all' || isFilm(s) === (k === 'films');
-export const FILM_STATUS = ['wish', 'done', 'hidden'];
+export const FILM_STATUS = ['wish', 'maybe', 'done', 'again', 'hidden'];
 /** Дата премьеры фильма, если известна до дня. */
 export const release = s => isFilm(s) && (s.p || '').length === 10 ? stamp(null, s.p) : null;
 /** Для календаря: серии сериала или премьера отложенного фильма. */
-export const dated = e => !isFilm(e.show) ? e.episodes : e.status === 'wish' && release(e.show) ? [{i: e.show.i, s: 1, n: 1, t: '', a: release(e.show)}] : [];
+export const dated = e => !isFilm(e.show) ? e.episodes : later(e.status) && release(e.show) ? [{i: e.show.i, s: 1, n: 1, t: '', a: release(e.show)}] : [];
 export const emptyLib = () => ({version: 1, entries: {}, removed: {}, started: false, dirty: 0, savedAt: 0});
 export const newEntry = (show, status, now) => ({show, status, stars: null, since: now, t: now, watched: new Set(), log: {}, episodes: [], loaded: 0});
 export const aired = (ep, now) => ep.a != null && ep.a <= now;
@@ -47,7 +49,7 @@ export function markAll(e, upTo, at) { for (const x of e.episodes) if (aired(x, 
 export function through(e, ep, now) { for (const x of e.episodes) if ((x.s < ep.s || (x.s === ep.s && x.n <= ep.n)) && aired(x, now)) put(e, x.i, true, now); }
 export function take(e, eps, now) {
   e.episodes = [...eps].sort((a, b) => a.s - b.s || a.n - b.n);
-  if (e.status === 'done' && !e.watched.size) markAll(e, e.since);
+  if (seenIt(e.status) && !e.watched.size) markAll(e, e.since);
   e.loaded = now;
 }
 export function setStatus(lib, show, st, now, eps) {
@@ -57,7 +59,7 @@ export function setStatus(lib, show, st, now, eps) {
   if (!e.episodes.length && eps) take(e, eps, now);
   if (e.status !== st) e.since = now;
   e.status = st; e.t = now;
-  if (st === 'done') markAll(e, now, now);
+  if (st === 'done' || (st === 'again' && !e.watched.size)) markAll(e, now, now);
   return e;
 }
 /** Завершённый сериал досмотрен — уходит в «Посмотрел». */
@@ -75,12 +77,14 @@ export function toExchange(lib, now) {
     if (e.stars) x.stars = e.stars;
     entries[id] = x;
   }
-  return {format: 'mi-serialy', v: 1, saved: now, entries, removed: {...lib.removed}, started: !!lib.started};
+  // Новые списки старая версия не поймёт — пусть скажет «обновите», а не «файл повреждён».
+  const v = Object.values(entries).some(e => e.status === 'maybe' || e.status === 'again') ? 2 : 1;
+  return {format: 'mi-serialy', v, saved: now, entries, removed: {...lib.removed}, started: !!lib.started};
 }
 const maxLog = l => Math.max(0, ...Object.values(l || {}));
 export function checkExchange(x) {
   if (!x || x.format !== 'mi-serialy' || typeof x.entries !== 'object') throw new Error('это не файл отметок MI Сериалов');
-  if (x.v > 1) throw new Error('файл от более новой версии — обновите страницу');
+  if (x.v > 2) throw new Error('файл от более новой версии — обновите страницу');
   for (const [id, i] of Object.entries(x.entries))
     if (!/^-?\d+$/.test(id) || !i.show || i.show.i !== +id || !STATUS[i.status] || !Array.isArray(i.watched) || !Array.isArray(i.show.g)) throw new Error('файл повреждён');
   return x;
@@ -159,7 +163,7 @@ export function moodFits(m, s) {
   }
 }
 export const lengthFits = (l, m) => l === 'half' ? (m ?? 99) <= 35 : l === 'hour' ? (m ?? 99) <= 60 : l === 'film' ? (m ?? 999) <= 95 : l === 'two' ? (m ?? 999) <= 125 : true;
-export const taste = e => e.stars ? [-1, -.6, .15, .7, 1][e.stars - 1] : {watching: .5, done: isFilm(e.show) ? .15 : .4, wish: .25, dropped: -.6, hidden: -.3}[e.status];
+export const taste = e => e.stars ? [-1, -.6, .15, .7, 1][e.stars - 1] : {watching: .5, done: isFilm(e.show) ? .15 : .4, wish: .25, maybe: .1, again: .5, dropped: -.6, hidden: -.3}[e.status];
 const BIT = Object.fromEntries(Object.keys(GENRE).sort().map((g, i) => [g, 1 << i]));
 const bits = n => { let c = 0; while (n) { n &= n - 1; c++; } return c; };
 const vecs = new WeakMap();
@@ -251,7 +255,7 @@ export function filmIntro(text) {
 
 // ---- Статистика (как Stats в Core.swift) ----
 export function stats(all, kind = 'all') {
-  const e = all.filter(x => kindFits(kind, x.show)), seen = e.filter(x => ['watching', 'done', 'dropped'].includes(x.status));
+  const e = all.filter(x => kindFits(kind, x.show)), seen = e.filter(x => ['watching', 'done', 'again', 'dropped'].includes(x.status));
   const r = {films: 0, shows: 0, episodes: 0, minutes: 0, wish: e.filter(x => x.status === 'wish').length};
   for (const x of seen) {
     if (isFilm(x.show)) { r.films++; r.minutes += x.show.a ?? 105; continue; }

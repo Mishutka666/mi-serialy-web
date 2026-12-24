@@ -7,6 +7,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '
 let lib = C.emptyLib(), catalog = [], index = new Map(), names = {}, prem = [], details = new Map(), intros = new Map(), scrolls = {};
 let busy = '', problem = '', advice = null, evening = null, pick = null, pool = null, found = [], route = '';
 const ui = {mine: 'watching', kind: 'fresh', genre: '', lang: '', mood: 'any', length: 'any', ended: false, q: '', season: {}, past: false, loud: true};
+let stale = false;   // советы в «Советах» пересчитаем при следующем заходе, а не под рукой
 let kind = 'all', ratings = {}, cinema = [], extra = new Map(), english = new Map();
 const fits = s => C.kindFits(kind, s), today = () => key(Date.now());
 const TABS = [['today', 'Сегодня', 'M4 6h16v11H4zM9 21h6M9 3l3 3 3-3'], ['calendar', 'Календарь', 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4'], ['new', 'Новинки', 'M12 3c1 4 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 1-3-1-5 1-9z'], ['mine', 'Мои', 'M5 4h14v17l-7-4-7 4z'], ['advice', 'Советы', 'M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4z']];
@@ -87,7 +88,7 @@ async function loadCinema() {
     const l = (await Net.filmPremieres(from, to)).filter(s => s.p && s.p.length === 10 && s.p >= from && s.p <= to); if (!l.length) return;
     cinema = l.map(show => ({show, season: 1, a: C.stamp(null, show.p)})); cinemaAt = l.filter(x => x.u).length * 2 < l.length ? now - 19 * 3600000 : now; Db.set('cinema', {at: cinemaAt, items: cinema}).catch(() => {});
     let moved = false;
-    for (const p of cinema) { const e = lib.entries[p.show.i]; if (e && e.status === 'wish' && e.show.p !== p.show.p) { e.show = C.over(p.show, e.show); moved = true; } }
+    for (const p of cinema) { const e = lib.entries[p.show.i]; if (e && C.later(e.status) && e.show.p !== p.show.p) { e.show = C.over(p.show, e.show); moved = true; } }
     if (moved) save(false);
   } catch {}
 }
@@ -113,12 +114,12 @@ const options = (o, cur) => o.map(([v, t]) => `<option value="${esc(v)}"${String
 const adviceRow = a => { const s = a.show; return `<div class="item top"><a href="#/show/${s.i}" aria-label="${esc(C.title(s))}">${poster(s)}</a><div class="txt"><b>${esc(C.title(s))}</b><div class="small">${esc(a.why)}</div><div class="small muted">${[s.m && '★ ' + C.num(s.m), C.isFilm(s) && 'фильм', C.year(s), C.statusRu(s), s.a && s.a + ' мин', C.isFilm(s) && s.c].filter(Boolean).map(esc).join(' · ')}</div><div class="row"><button class="btn" data-act="set" data-id="${s.i}" data-v="wish">Хочу</button><button class="btn" data-act="set" data-id="${s.i}" data-v="done">Видел</button><button class="btn" data-act="set" data-id="${s.i}" data-v="hidden">Не то</button></div></div></div>`; };
 function agenda(from, to, loud) {
   const d = new Map(), add = (show, x, seen, mine) => { if (x.a == null || x.a < from || x.a >= to) return; const k = C.midnight(x.a); if (!d.has(k)) d.set(k, []); d.get(k).push({show, x, seen, mine}); };
-  for (const e of entries()) if (['watching', 'wish', 'done'].includes(e.status) && fits(e.show)) for (const x of C.dated(e)) add(e.show, x, e.watched.has(x.i), true);
+  for (const e of entries()) if ((e.status === 'watching' || C.later(e.status) || C.seenIt(e.status)) && fits(e.show)) for (const x of C.dated(e)) add(e.show, x, e.watched.has(x.i), e.status);
   if (loud && kind !== 'shows') for (const p of cinema) if ((p.show.v || 0) >= 60 && !lib.entries[p.show.i]) add(p.show, {s: 1, n: 1, a: p.a}, false, false);
-  for (const l of d.values()) l.sort((a, b) => b.mine - a.mine);
+  for (const l of d.values()) l.sort((a, b) => !!b.mine - !!a.mine);
   return [...d].sort((a, b) => a[0] - b[0]);
 }
-const dayBlock = ([t, l]) => `<div class="day"><h3 class="${C.midnight(Date.now()) === t ? 'now' : ''}">${esc(C.day(t))}</h3>${l.map(({show, x, seen, mine}) => `<a href="#/show/${show.i}"><b>${esc(C.title(show))}</b>${C.isFilm(show) ? `<span class="tag${mine ? '' : ' soft'}">фильм</span>${mine ? '<span class="small muted">хочу</span>' : ''}` : `${x.n === 1 ? `<span class="tag">${x.s === 1 ? 'премьера' : 'новый сезон'}</span>` : ''}<span class="small muted">С${x.s}·Э${x.n}${seen ? ' ✓' : ''}</span>`}</a>`).join('')}</div>`;
+const dayBlock = ([t, l]) => `<div class="day"><h3 class="${C.midnight(Date.now()) === t ? 'now' : ''}">${esc(C.day(t))}</h3>${l.map(({show, x, seen, mine}) => `<a href="#/show/${show.i}"><b>${esc(C.title(show))}</b>${C.isFilm(show) ? `<span class="tag${mine ? '' : ' soft'}">фильм</span>${mine ? `<span class="small muted">${C.STATUS[mine].toLowerCase()}</span>` : ''}` : `${x.n === 1 ? `<span class="tag">${x.s === 1 ? 'премьера' : 'новый сезон'}</span>` : ''}<span class="small muted">С${x.s}·Э${x.n}${seen ? ' ✓' : ''}</span>`}</a>`).join('')}</div>`;
 const getAdvice = () => advice ||= C.advise(catalog, entries(), 60, s => fits(s) && C.moodFits(ui.mood, s) && C.lengthFits(ui.length, s.a) && (!ui.ended || C.isFilm(s) || s.s === 'Ended'), today());
 
 const newBase = () => { const now = Date.now(); return prem.filter(p => fits(p.show) && (lib.entries[p.show.i] || {}).status !== 'hidden' && (ui.kind === 'soon' ? p.a > now : p.a <= now && (ui.kind === 'fresh') === (p.season === 1))); };
@@ -140,7 +141,7 @@ const screens = {
     }
     h += toMac();
     const last = e => Math.max(0, ...e.episodes.filter(x => C.aired(x, now)).map(x => x.a));
-    const ready = entries().filter(e => kind !== 'films' && ['watching', 'done'].includes(e.status)).map(e => [e, C.next(e, now)]).filter(x => x[1]).sort((a, b) => last(b[0]) - last(a[0]));
+    const ready = entries().filter(e => kind !== 'films' && (e.status === 'watching' || C.seenIt(e.status))).map(e => [e, C.next(e, now)]).filter(x => x[1]).sort((a, b) => last(b[0]) - last(a[0]));
     if (ready.length) h += '<h2>Можно смотреть</h2>' + ready.map(([e, x]) => `<div class="item"><a href="#/show/${e.show.i}" aria-label="${esc(C.title(e.show))}">${poster(e.show)}</a><div class="txt"><b>${esc(C.title(e.show))}</b><div class="small">С${x.s} · Э${x.n}${x.t ? ' — ' + esc(x.t) : ''}</div><div class="small muted">ждёт ${C.series(C.unseen(e, now))}${x.r ? ` · ${x.r} мин` : ''}</div></div><button class="check" data-act="ep" data-id="${e.show.i}" data-ep="${x.i}" aria-label="Посмотрел серию ${x.n}"><i>✓</i></button></div>`).join('');
     const soon = agenda(now, now + 8 * C.DAY); if (soon.length) h += '<h2>Скоро у вас</h2>' + soon.slice(0, 5).map(dayBlock).join('');
     h += '<h2>Три совета на вечер</h2>' + (evening ||= C.advise(catalog, entries(), 12, fits, today()).slice(0, 3)).map(adviceRow).join('');
@@ -152,13 +153,13 @@ const screens = {
   },
   new() {
     const l = newList();
-    return `<p class="muted small">Сериалы — за две недели и десять дней вперёд, фильмы — за полтора месяца и на полгода вперёд.</p>` + seg('kind', kind === 'films' ? {fresh: 'Уже вышло', soon: 'Скоро'} : {fresh: 'Уже вышло', seasons: 'Новые сезоны', soon: 'Скоро'}, ui.kind) +
+    return `<p class="muted small">Сериалы — за две недели и десять дней вперёд, фильмы — за полтора месяца и на полгода вперёд. Подержите палец на картинке, чтобы добавить в список.</p>` + seg('kind', kind === 'films' ? {fresh: 'Уже вышло', soon: 'Скоро'} : {fresh: 'Уже вышло', seasons: 'Новые сезоны', soon: 'Скоро'}, ui.kind) +
       `<div class="row"><label>Жанр <select data-ch="genre">${options(genres(), ui.genre)}</select></label><label>Язык <select data-ch="lang">${options(langs(), ui.lang)}</select></label></div>` +
       (l.length ? `<div class="grid" id="newgrid">${l.map(newCard).join('')}</div>` : `<p class="muted">${premBusy ? 'Загружаю новинки…' : problem ? '' : 'Под эти условия ничего не нашлось.'}</p>`);
   },
   mine() {
     const now = Date.now(), n = k => entries().filter(e => e.status === k && fits(e.show)), l = n(ui.mine).sort((a, b) => b.since - a.since || (b.stars || 0) - (a.stars || 0) || (b.show.v || 0) - (a.show.v || 0));
-    const note = e => { if (e.status === 'done' && e.stars) return 'ваша оценка: ' + C.STARS[e.stars - 1]; const w = C.dated(e)[0]; if (C.isFilm(e.show) && w && w.a > now) return 'премьера — ' + C.day(w.a); if (e.status !== 'watching' || !e.episodes.length) return ''; const u = C.unseen(e, now), f = C.upcoming(e, now)[0]; return u ? `осталось ${C.series(u)}` : f ? 'следующая — ' + C.day(f.a) : 'всё просмотрено'; };
+    const note = e => { if (C.seenIt(e.status) && e.stars) return 'ваша оценка: ' + C.STARS[e.stars - 1]; const w = C.dated(e)[0]; if (C.isFilm(e.show) && w && w.a > now) return 'премьера — ' + C.day(w.a); if (e.status !== 'watching' || !e.episodes.length) return ''; const u = C.unseen(e, now), f = C.upcoming(e, now)[0]; return u ? `осталось ${C.series(u)}` : f ? 'следующая — ' + C.day(f.a) : 'всё просмотрено'; };
     return toMac() + '<a class="btn wide" href="#/stats">Ваша статистика</a>' + seg('mine', Object.fromEntries(Object.entries(C.STATUS).filter(([k]) => kind !== 'films' || C.FILM_STATUS.includes(k)).map(([k, v]) => [k, `${v} ${n(k).length}`])), ui.mine) + (l.length ? grid(l.map(e => card(e.show, note(e))).join('')) : '<p class="muted">Здесь пока пусто. Найдите фильм или сериал через поиск и отметьте его.</p>');
   },
   advice() {
@@ -172,7 +173,7 @@ const screens = {
       <h2>После поездки</h2><p class="muted small">Нажмите «Отправить на Mac», затем «Сохранить в Файлы» → iCloud Drive → «MI Сериалы». Можно заменить файл или сохранить рядом: Mac поймёт оба варианта.</p><button class="btn${lib.dirty ? ' main' : ''}" data-act="export">Отправить на Mac</button>
       <p class="small ${lib.dirty ? 'warn' : 'muted'}" style="margin-top:12px">${lib.dirty ? 'На телефоне есть отметки, которых ещё нет в файле.' : 'Новых отметок для Mac нет.'}</p>
       <p class="muted small">Ничего не затирается: у каждого сериала и серии побеждает более поздняя правка.</p>
-      <h2>Обновление</h2><button class="btn" data-act="refresh">Проверить новые серии</button><p class="muted small" style="margin-top:16px">Данные: TVmaze (CC BY-SA), Викиданные, Википедия; оценки IMDb — из вашего файла с Mac. MI Сериалы Web 0.3</p>`;
+      <h2>Обновление</h2><button class="btn" data-act="refresh">Проверить новые серии</button><p class="muted small" style="margin-top:16px">Данные: TVmaze (CC BY-SA), Викиданные, Википедия; оценки IMDb — из вашего файла с Mac. MI Сериалы Web 0.4</p>`;
   },
   stats() {
     const s = C.stats(entries(), kind), word = (n, a, b, c) => C.plural(n, a, b, c).split(' ')[1], tile = (n, t) => `<div class="tile"><b>${n}</b><span>${esc(t)}</span></div>`;
@@ -222,8 +223,12 @@ function render() {
   route = p[0];
   if (fresh || route !== 'search') $('#top').innerHTML = header(p);
   $('#tabs').innerHTML = TABS.map(([k, t, d]) => `<a href="#/${k}"${k === route ? ' aria-current="page"' : ''}>${icon(d)}${t}</a>`).join('');
-  const y = scrollY;
+  if (fresh && stale && route === 'advice' && !last.startsWith('show')) { advice = null; stale = false; }
+  const y = scrollY, seen = new Map(fresh ? [] : [...document.querySelectorAll('#main img.poster')].map(i => [i.src, i]));
   $('#main').innerHTML = (['show', 'sync'].includes(route) ? '' : seg('view', C.KIND, kind).replace('"seg"', '"seg view"')) + '<p id="busy" class="small muted"></p>' + screens[route](p[1]);
+  // Уже загруженные картинки ставим обратно, чтобы не мигали; выбранная кнопка ряда — на виду.
+  if (seen.size) for (const i of document.querySelectorAll('#main img.poster')) { const o = seen.get(i.src); if (o) { seen.delete(i.src); i.replaceWith(o); } }
+  for (const g of document.querySelectorAll('.seg')) { const b = g.querySelector('[aria-pressed=true]'); if (b) g.scrollLeft = b.offsetLeft - (g.clientWidth - b.offsetWidth) / 2; }
   bar(); scrollTo(0, fresh ? (route === 'show' ? 0 : scrolls[id] || 0) : y);
   if (fresh) { last = id; if (route === 'search') $('#q').focus(); if (route === 'new') loadPrem(); if (route === 'show') openShow(p[1]); }
 }
@@ -249,25 +254,59 @@ function toast(text, label, act) {
 const eps = id => (details.get(id) || {}).episodes;
 function setStatus(id, st) { const s = showOf(id); if (!s) return; C.setStatus(lib, s, st, Date.now(), eps(id)); if (pick && pick.show.i === id) pick = null; changed(); if (st && id > 0 && !lib.entries[id].loaded) load(id).then(render, () => {}); }
 
+/** Отметка с возможностью отменить. Пустой список — убрать из моих. */
+function choose(id, st) {
+  const s = showOf(id), old = lib.entries[id]; if (!s || (old ? old.status : '') === (st || '')) return;
+  const had = old && structuredClone(old), list = advice; setStatus(id, st || null);
+  // «Советы» не перетасовываем: отмеченное уходит, остальные стоят на месте.
+  if (route === 'advice' && list) { advice = list.filter(a => a.show.i !== id); stale = true; render(); }
+  toast(`«${C.title(s)}» — ${st ? C.STATUS[st] : 'убрано из ваших'}`, 'Отменить', () => {
+    if (had) { delete lib.removed[id]; had.t = Date.now(); lib.entries[id] = had; changed(); } else setStatus(id, null);
+    if (route === 'advice' && list) { advice = list; stale = true; render(); }
+  });
+}
+
+// ---- Меню по долгому нажатию на картинку ----
+const linkId = el => { const a = el.closest && el.closest('#main a[href^="#/show/"]'); return a ? +a.getAttribute('href').slice(7) : 0; };
+function openSheet(id) {
+  const s = showOf(id), e = lib.entries[id], d = $('#sheet'); if (!s || d.open) return;
+  const row = (v, t) => `<button data-act="pick" data-id="${id}" data-v="${v}"${e && e.status === v ? ' aria-current="true"' : ''}>${esc(t)}</button>`;
+  d.innerHTML = `<div class="head">${poster(s)}<div><b>${esc(C.title(s))}</b><span class="small muted">${[C.isFilm(s) ? 'фильм' : 'сериал', C.year(s)].filter(Boolean).map(esc).join(' · ')}</span></div></div>` +
+    Object.entries(C.STATUS).filter(([k]) => !C.isFilm(s) || C.FILM_STATUS.includes(k)).map(([k, t]) => row(k, t)).join('') + (e ? row('', C.isFilm(s) ? 'Убрать из моих' : 'Убрать из моих вместе с сериями') : '') + '<button class="close" data-act="shut">Закрыть</button>';
+  if (navigator.vibrate) navigator.vibrate(10);
+  d.showModal();
+}
+let hold = 0, from = null, mute = false;
+const drop = () => { clearTimeout(hold); from = null; };
+document.addEventListener('pointerdown', e => {
+  mute = false; drop(); const id = e.pointerType !== 'mouse' && e.isPrimary && linkId(e.target); if (!id) return;
+  from = [e.clientX, e.clientY]; hold = setTimeout(() => { drop(); mute = true; openSheet(id); }, 450);
+});
+document.addEventListener('pointermove', e => { if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 10) drop(); });
+for (const k of ['pointerup', 'pointercancel']) document.addEventListener(k, () => { drop(); if (mute) setTimeout(() => mute = false, 400); });
+document.addEventListener('scroll', drop, {passive: true, capture: true});
+// Палец отпустили после меню — это не нажатие.
+document.addEventListener('click', e => { if (mute) { mute = false; e.preventDefault(); e.stopPropagation(); } }, true);
+document.addEventListener('contextmenu', e => { const id = linkId(e.target); if (!id) return; e.preventDefault(); drop(); openSheet(id); });
+
 const acts = {
+  shut() { $('#sheet').close(); },
   back() { history.length > 1 ? history.back() : location.hash = '#/today'; },
-  set(d) {
-    const id = +d.id, s = showOf(id), had = lib.entries[id] && structuredClone(lib.entries[id]); setStatus(id, d.v);
-    toast(`«${C.title(s)}» — ${C.STATUS[d.v]}`, 'Отменить', () => { if (had) { had.t = Date.now(); lib.entries[id] = had; changed(); } else setStatus(id, null); });
-  },
+  set(d) { choose(+d.id, d.v); },
+  pick(d) { $('#sheet').close(); choose(+d.id, d.v); },
   like(d) { const id = +d.id; if (lib.entries[id]) C.setStatus(lib, showOf(id), null, Date.now()); else { C.setStatus(lib, showOf(id), 'done', Date.now()); lib.entries[id].stars = 5; } changed(); },
   started() { lib.started = true; changed(); scrollTo(0, 0); refresh(); },
   star(d) { const id = +d.id, n = +d.v; if (!lib.entries[id]) setStatus(id, 'done'); const e = lib.entries[id]; e.stars = e.stars === n ? null : n; e.t = Date.now(); changed(); },
   ep(d) {
     const id = +d.id, now = Date.now(); if (!lib.entries[id]) C.setStatus(lib, showOf(id), 'watching', now, eps(id));
     const e = lib.entries[id], x = e.episodes.find(x => x.i === +d.ep); if (!x) return;
-    ui.season[id] = x.s; const on = !e.watched.has(x.i); C.put(e, x.i, on, now); if (e.status === 'wish') { e.status = 'watching'; e.t = now; }
+    ui.season[id] = x.s; const on = !e.watched.has(x.i); C.put(e, x.i, on, now); if (C.later(e.status)) { e.status = 'watching'; e.t = now; }
     const gap = on && e.episodes.some(y => (y.s < x.s || (y.s === x.s && y.n < x.n)) && C.aired(y, now) && !e.watched.has(y.i));
     C.settle(e, now); changed();
     if (gap) toast('Отметить и все предыдущие?', 'Отметить', () => { C.through(e, x, Date.now()); C.settle(e, Date.now()); changed(); });
     else if (route === 'today') toast(`Серия ${x.n} отмечена`, 'Отменить', () => { C.put(e, x.i, false, Date.now()); if (e.status === 'done') { e.status = 'watching'; e.t = Date.now(); } changed(); });
   },
-  season(d) { const id = +d.id, now = Date.now(); if (!lib.entries[id]) C.setStatus(lib, showOf(id), 'watching', now, eps(id)); const e = lib.entries[id], x = e.episodes.filter(x => x.s === +d.v && C.aired(x, now)).pop(); if (x) { C.through(e, x, now); if (e.status === 'wish') { e.status = 'watching'; e.t = now; } C.settle(e, now); ui.season[id] = +d.v; changed(); } },
+  season(d) { const id = +d.id, now = Date.now(); if (!lib.entries[id]) C.setStatus(lib, showOf(id), 'watching', now, eps(id)); const e = lib.entries[id], x = e.episodes.filter(x => x.s === +d.v && C.aired(x, now)).pop(); if (x) { C.through(e, x, now); if (C.later(e.status)) { e.status = 'watching'; e.t = now; } C.settle(e, now); ui.season[id] = +d.v; changed(); } },
   view(d) { kind = d.v; ui.genre = ui.lang = ''; if (kind === 'films') { if (ui.kind === 'seasons') ui.kind = 'fresh'; if (!C.FILM_STATUS.includes(ui.mine)) ui.mine = 'done'; } advice = evening = pick = null; found = C.search(ui.q, catalog.filter(fits)); Db.set('kind', kind).catch(() => {}); render(); if (route === 'search') $('#q').dispatchEvent(new Event('input', {bubbles: true})); },
   kind(d) { ui.kind = d.v; ui.genre = ui.lang = ''; render(); }, mine(d) { ui.mine = d.v; render(); },
   mood(d) { ui.mood = d.v; advice = pick = null; render(); },
@@ -282,7 +321,7 @@ const acts = {
   },
   refresh() { location.hash = '#/today'; premAt = 0; refresh(true); }
 };
-document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset); });
+document.addEventListener('click', e => { if (e.target.id === 'sheet') return e.target.close(); const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset); });
 document.addEventListener('change', async e => {
   const t = e.target, k = t.dataset.ch;
   if (t.id === 'file') {
@@ -292,7 +331,7 @@ document.addEventListener('change', async e => {
     return;
   }
   if (!k) return;
-  if (k === 'status') { const id = +t.dataset.id, had = lib.entries[id]; if (!t.value) { if (had) { setStatus(id, null); toast('Убран из ваших', 'Вернуть', () => { delete lib.removed[id]; lib.entries[id] = had; had.t = Date.now(); changed(); }); } } else setStatus(id, t.value); return; }
+  if (k === 'status') return choose(+t.dataset.id, t.value);
   if (k === 'season') ui.season[t.dataset.id] = +t.value; else ui[k] = t.type === 'checkbox' ? t.checked : t.value;
   if (k === 'length' || k === 'ended') advice = pick = null;
   render();
